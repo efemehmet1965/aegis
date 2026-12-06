@@ -71,16 +71,30 @@ func (p *openAIProvider) Name() string {
 	return p.name
 }
 
-// New builds the primary provider from configuration. Fallback wiring is
-// added in chain.go.
+// New builds the configured provider, optionally wrapped in a fallback chain.
 func New(cfg *config.Config) AIProvider {
-	preset, _ := config.LookupPreset(cfg.AIProvider)
+	primary := newFromConfig(cfg, cfg.AIProvider, cfg.AIBaseURL, cfg.AIAPIKey, cfg.AIModel)
+	if cfg.AIFallbackProvider == "" || strings.EqualFold(cfg.AIFallbackProvider, cfg.AIProvider) {
+		return primary
+	}
+	fallback := newFromConfig(cfg, cfg.AIFallbackProvider, cfg.AIFallbackBaseURL, cfg.AIFallbackAPIKey, cfg.AIFallbackModel)
+	return &chainProvider{primary: primary, fallback: fallback}
+}
+
+func newFromConfig(cfg *config.Config, name, baseURL, apiKey, model string) AIProvider {
+	preset, _ := config.LookupPreset(name)
+	if baseURL == "" {
+		baseURL = preset.BaseURL
+	}
+	if model == "" {
+		model = preset.Model
+	}
 	jsonMode := cfg.AIJSONMode == "on" || (cfg.AIJSONMode == "auto" && preset.JSONMode)
 	return newOpenAICompatible(providerOptions{
-		Name:          cfg.AIProvider,
-		BaseURL:       cfg.AIBaseURL,
-		APIKey:        cfg.AIAPIKey,
-		Model:         cfg.AIModel,
+		Name:          name,
+		BaseURL:       baseURL,
+		APIKey:        apiKey,
+		Model:         model,
 		Timeout:       cfg.AITimeout,
 		MaxTokens:     cfg.AIMaxTokens,
 		JSONMode:      jsonMode,
