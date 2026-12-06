@@ -41,7 +41,7 @@ func main() {
 
 	slog.Info("starting aegis",
 		"port", cfg.Port,
-		"model", cfg.DeepSeekModel,
+		"model", cfg.AIModel,
 		"log_level", cfg.LogLevel,
 	)
 

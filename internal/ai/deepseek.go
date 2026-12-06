@@ -73,7 +73,7 @@ func (d *deepseekProvider) Analyze(ctx context.Context, url string, features *mo
 	userPrompt := d.buildUserPrompt(url, features)
 
 	chatReq := chatRequest{
-		Model: d.cfg.DeepSeekModel,
+		Model: d.cfg.AIModel,
 		Messages: []chatMessage{
 			{Role: "system", Content: systemPrompt},
 			{Role: "user", Content: userPrompt},
@@ -87,14 +87,14 @@ func (d *deepseekProvider) Analyze(ctx context.Context, url string, features *mo
 		return nil, fmt.Errorf("request marshal failed: %w", err)
 	}
 
-	apiURL := d.cfg.DeepSeekBaseURL + "/chat/completions"
+	apiURL := d.cfg.AIBaseURL + "/chat/completions"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(reqBody))
 	if err != nil {
 		return nil, fmt.Errorf("API request creation failed: %w", err)
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+d.cfg.DeepSeekAPIKey)
+	req.Header.Set("Authorization", "Bearer "+d.cfg.AIAPIKey)
 
 	resp, err := d.httpClient.Do(req)
 	if err != nil {
