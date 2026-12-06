@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,25 +17,93 @@ import (
 	"aegis-phishing/internal/model"
 )
 
-// deepseekProvider implements the AIProvider interface using the DeepSeek API
-// (OpenAI-compatible chat completions endpoint).
-type deepseekProvider struct {
-	cfg        *config.Config
-	httpClient *http.Client
+// providerOptions configures one OpenAI-compatible provider instance.
+type providerOptions struct {
+	Name          string
+	BaseURL       string
+	APIKey        string
+	Model         string
+	Timeout       time.Duration
+	MaxTokens     int
+	JSONMode      bool
+	RequiresKey   bool
+	AllowInsecure bool
+	Thinking      *bool
 }
 
-// NewDeepSeek creates a new DeepSeek AI provider.
-func NewDeepSeek(cfg *config.Config) AIProvider {
-	return &deepseekProvider{
-		cfg: cfg,
-		httpClient: &http.Client{
-			Timeout: 60 * time.Second,
-		},
+// openAIProvider implements the AIProvider interface against any endpoint that
+// follows the OpenAI chat-completions contract.
+type openAIProvider struct {
+	name          string
+	baseURL       string
+	apiKey        string
+	model         string
+	maxTokens     int
+	jsonMode      bool
+	requiresKey   bool
+	allowInsecure bool
+	thinking      *bool
+	client        *http.Client
+}
+
+func newOpenAICompatible(opts providerOptions) *openAIProvider {
+	if opts.Timeout <= 0 {
+		opts.Timeout = 60 * time.Second
+	}
+	if opts.MaxTokens <= 0 {
+		opts.MaxTokens = 1024
+	}
+	return &openAIProvider{
+		name:          opts.Name,
+		baseURL:       opts.BaseURL,
+		apiKey:        opts.APIKey,
+		model:         opts.Model,
+		maxTokens:     opts.MaxTokens,
+		jsonMode:      opts.JSONMode,
+		requiresKey:   opts.RequiresKey,
+		allowInsecure: opts.AllowInsecure,
+		thinking:      opts.Thinking,
+		client:        &http.Client{Timeout: opts.Timeout},
 	}
 }
 
-func (d *deepseekProvider) Name() string {
-	return "deepseek"
+func (p *openAIProvider) Name() string {
+	return p.name
+}
+
+// New builds the primary provider from configuration. Fallback wiring is
+// added in chain.go.
+func New(cfg *config.Config) AIProvider {
+	preset, _ := config.LookupPreset(cfg.AIProvider)
+	jsonMode := cfg.AIJSONMode == "on" || (cfg.AIJSONMode == "auto" && preset.JSONMode)
+	return newOpenAICompatible(providerOptions{
+		Name:          cfg.AIProvider,
+		BaseURL:       cfg.AIBaseURL,
+		APIKey:        cfg.AIAPIKey,
+		Model:         cfg.AIModel,
+		Timeout:       cfg.AITimeout,
+		MaxTokens:     cfg.AIMaxTokens,
+		JSONMode:      jsonMode,
+		RequiresKey:   preset.RequiresKey,
+		AllowInsecure: cfg.AIAllowInsecure,
+		Thinking:      thinkingFor(cfg.AIThinking, preset.SupportsThinking),
+	})
+}
+
+func thinkingFor(mode string, supported bool) *bool {
+	if !supported {
+		return nil
+	}
+	switch strings.ToLower(mode) {
+	case "off":
+		v := false
+		return &v
+	case "on":
+		v := true
+		return &v
+	default:
+		return nil
+	}
 }
 
 // ---- API Message Types ----
@@ -42,11 +113,17 @@ type chatMessage struct {
 	Content string `json:"content"`
 }
 
+type responseFormat struct {
+	Type string `json:"type"`
+}
+
 type chatRequest struct {
-	Model       string        `json:"model"`
-	Messages    []chatMessage `json:"messages"`
-	Temperature float64       `json:"temperature"`
-	MaxTokens   int           `json:"max_tokens"`
+	Model          string          `json:"model"`
+	Messages       []chatMessage   `json:"messages"`
+	Temperature    float64         `json:"temperature"`
+	MaxTokens      int             `json:"max_tokens"`
+	ResponseFormat *responseFormat `json:"response_format,omitempty"`
+	Thinking       *bool           `json:"thinking,omitempty"`
 }
 
 type chatResponse struct {
@@ -66,76 +143,236 @@ type chatResponse struct {
 	} `json:"error,omitempty"`
 }
 
-// Analyze sends the URL and extracted features to DeepSeek for threat classification.
-// Uses few-shot prompting with labeled examples of phishing and legitimate sites.
-func (d *deepseekProvider) Analyze(ctx context.Context, url string, features *model.PageFeatures) (*model.AIAnalysis, error) {
-	systemPrompt := d.buildSystemPrompt()
-	userPrompt := d.buildUserPrompt(url, features)
-
-	chatReq := chatRequest{
-		Model: d.cfg.AIModel,
-		Messages: []chatMessage{
-			{Role: "system", Content: systemPrompt},
-			{Role: "user", Content: userPrompt},
-		},
-		Temperature: 0.1, // Low temperature for consistent classification
-		MaxTokens:   1024,
+// Analyze sends the URL and extracted features to the configured provider.
+func (p *openAIProvider) Analyze(ctx context.Context, url string, features *model.PageFeatures) (*model.AIAnalysis, error) {
+	if err := p.validate(); err != nil {
+		return nil, err
 	}
 
-	reqBody, err := json.Marshal(chatReq)
-	if err != nil {
-		return nil, fmt.Errorf("request marshal failed: %w", err)
+	userPrompt := p.buildUserPrompt(url, features)
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		prompt := userPrompt
+		if attempt == 1 {
+			prompt += "\n\nReturn ONLY valid JSON."
+		}
+		payload, err := p.buildPayload(prompt)
+		if err != nil {
+			return nil, fmt.Errorf("AI request marshal failed: %w", err)
+		}
+		body, err := p.doRequest(ctx, payload)
+		if err != nil {
+			return nil, err
+		}
+		var chatResp chatResponse
+		if err := json.Unmarshal(body, &chatResp); err != nil {
+			lastErr = fmt.Errorf("AI response parse failed: %w", err)
+			continue
+		}
+		if chatResp.Error != nil {
+			return nil, fmt.Errorf("AI error: %s", sanitizeMessage(chatResp.Error.Message))
+		}
+		if len(chatResp.Choices) == 0 {
+			lastErr = fmt.Errorf("AI returned an empty response")
+			continue
+		}
+		analysis, err := p.parseAnalysis(chatResp.Choices[0].Message.Content)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		analysis.Provider = p.name
+		return analysis, nil
 	}
-
-	apiURL := d.cfg.AIBaseURL + "/chat/completions"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(reqBody))
-	if err != nil {
-		return nil, fmt.Errorf("API request creation failed: %w", err)
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+d.cfg.AIAPIKey)
-
-	resp, err := d.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("API call failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("response read failed: %w", err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API error: HTTP %d - %s", resp.StatusCode, string(body))
-	}
-
-	var chatResp chatResponse
-	if err := json.Unmarshal(body, &chatResp); err != nil {
-		return nil, fmt.Errorf("response parse failed: %w", err)
-	}
-
-	if chatResp.Error != nil {
-		return nil, fmt.Errorf("API error: %s", chatResp.Error.Message)
-	}
-
-	if len(chatResp.Choices) == 0 {
-		return nil, fmt.Errorf("API returned empty response")
-	}
-
-	content := chatResp.Choices[0].Message.Content
-	analysis, err := d.parseAnalysis(content)
-	if err != nil {
-		return nil, fmt.Errorf("AI response parse failed: %w\nResponse: %s", err, content)
-	}
-
-	return analysis, nil
+	return nil, fmt.Errorf("AI response parse failed after 2 attempts: %w", lastErr)
 }
+
+func (p *openAIProvider) validate() error {
+	if strings.TrimSpace(p.baseURL) == "" {
+		return fmt.Errorf("AI base URL is required for provider %q (set AI_BASE_URL)", p.name)
+	}
+	if strings.TrimSpace(p.model) == "" {
+		return fmt.Errorf("AI model is required for provider %q (set AI_MODEL)", p.name)
+	}
+	if p.requiresKey && strings.TrimSpace(p.apiKey) == "" {
+		return fmt.Errorf("AI API key is required for provider %q (set AI_API_KEY)", p.name)
+	}
+	return nil
+}
+
+func (p *openAIProvider) buildPayload(prompt string) ([]byte, error) {
+	req := chatRequest{
+		Model: p.model,
+		Messages: []chatMessage{
+			{Role: "system", Content: p.buildSystemPrompt()},
+			{Role: "user", Content: prompt},
+		},
+		Temperature: 0.1,
+		MaxTokens:   p.maxTokens,
+	}
+	if p.jsonMode {
+		req.ResponseFormat = &responseFormat{Type: "json_object"}
+	}
+	if p.thinking != nil {
+		req.Thinking = p.thinking
+	}
+	return json.Marshal(req)
+}
+
+func (p *openAIProvider) doRequest(ctx context.Context, payload []byte) ([]byte, error) {
+	endpoint, err := buildChatCompletionsURL(p.baseURL, p.allowInsecure)
+	if err != nil {
+		return nil, err
+	}
+
+	for attempt := 0; ; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+		if err != nil {
+			return nil, fmt.Errorf("AI request creation failed: %w", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if p.apiKey != "" {
+			req.Header.Set("Authorization", "Bearer "+p.apiKey)
+		}
+
+		resp, err := p.client.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("AI request failed: %w", err)
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		resp.Body.Close()
+		if readErr != nil {
+			return nil, fmt.Errorf("AI response read failed: %w", readErr)
+		}
+
+		if resp.StatusCode == http.StatusOK {
+			return body, nil
+		}
+		if !isRetryable(resp.StatusCode) || attempt >= 2 {
+			return nil, fmt.Errorf("%s", redactProviderError(resp.StatusCode, body))
+		}
+
+		delay := retryDelay(resp.Header.Get("Retry-After"), attempt)
+		if delay < 0 {
+			return nil, fmt.Errorf("%s", redactProviderError(resp.StatusCode, body))
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+}
+
+func isRetryable(status int) bool {
+	switch status {
+	case http.StatusTooManyRequests, http.StatusInternalServerError,
+		http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
+}
+
+// retryDelay returns -1 when the provider asks for a wait longer than the
+// caller's budget, meaning "do not retry".
+func retryDelay(header string, attempt int) time.Duration {
+	if secs, err := strconv.Atoi(strings.TrimSpace(header)); err == nil {
+		if secs < 0 {
+			secs = 0
+		}
+		if secs > 10 {
+			return -1
+		}
+		return time.Duration(secs) * time.Second
+	}
+	if attempt == 0 {
+		return 200 * time.Millisecond
+	}
+	return 600 * time.Millisecond
+}
+
+func buildChatCompletionsURL(base string, allowInsecure bool) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(base))
+	if err != nil {
+		return "", fmt.Errorf("invalid AI base URL: %w", err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return "", fmt.Errorf("AI base URL must include http:// or https://")
+	}
+	if u.Host == "" {
+		return "", fmt.Errorf("AI base URL has no host")
+	}
+	if u.User != nil {
+		return "", fmt.Errorf("AI base URL must not contain credentials")
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("AI base URL must not contain a query or fragment")
+	}
+	if u.Scheme == "http" && !allowInsecure && !isLoopbackHost(u.Hostname()) {
+		return "", fmt.Errorf("AI base URL must use https (set AI_ALLOW_INSECURE_BASE_URL=true only for local gateways)")
+	}
+	u.Path = strings.TrimRight(u.Path, "/") + "/chat/completions"
+	return u.String(), nil
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func redactProviderError(status int, body []byte) string {
+	code := ""
+	var payload struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &payload) == nil {
+		code = sanitizeCode(payload.Error.Code)
+	}
+
+	msg := strings.Join(strings.Fields(string(body)), " ")
+	if len(msg) > 200 {
+		msg = msg[:200] + "..."
+	}
+	if code != "" {
+		return fmt.Sprintf("HTTP %d %s: %s", status, code, msg)
+	}
+	return fmt.Sprintf("HTTP %d: %s", status, msg)
+}
+
+func sanitizeCode(code string) string {
+	var b strings.Builder
+	for _, r := range code {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-', r == '.':
+			b.WriteRune(r)
+		}
+	}
+	out := b.String()
+	if len(out) > 64 {
+		out = out[:64]
+	}
+	return out
+}
+
+func sanitizeMessage(msg string) string {
+	msg = strings.Join(strings.Fields(msg), " ")
+	if len(msg) > 200 {
+		msg = msg[:200] + "..."
+	}
+	return msg
+}
+
+// ---- Prompts ----
 
 // buildSystemPrompt constructs the system prompt with threat indicators,
 // classification taxonomy, and few-shot examples for accurate labeling.
-func (d *deepseekProvider) buildSystemPrompt() string {
+func (p *openAIProvider) buildSystemPrompt() string {
 	return `You are a senior cyber threat intelligence analyst with 10+ years of experience detecting phishing campaigns, financial fraud, and malicious infrastructure.
 
 Your task is to classify URLs based on extracted forensic features and provide structured threat labels.
@@ -236,7 +473,7 @@ Return ONLY valid JSON, no other text:
 }
 
 // buildUserPrompt assembles the feature report for the AI to analyze.
-func (d *deepseekProvider) buildUserPrompt(url string, f *model.PageFeatures) string {
+func (p *openAIProvider) buildUserPrompt(url string, f *model.PageFeatures) string {
 	var sb strings.Builder
 
 	sb.WriteString(fmt.Sprintf("Analyze the following URL for threats:\n\n"))
@@ -333,17 +570,17 @@ func (d *deepseekProvider) buildUserPrompt(url string, f *model.PageFeatures) st
 
 // parseAnalysis extracts the structured AIAnalysis from the LLM response.
 // Handles markdown code blocks around the JSON and validates labels.
-func (d *deepseekProvider) parseAnalysis(content string) (*model.AIAnalysis, error) {
+func (p *openAIProvider) parseAnalysis(content string) (*model.AIAnalysis, error) {
 	content = strings.TrimSpace(content)
 
-	// Handle markdown code fences: ```json ... ```
 	if strings.HasPrefix(content, "```") {
-		end := strings.LastIndex(content, "```")
-		start := strings.Index(content, "\n")
-		if start != -1 && end > start {
-			content = content[start:end]
+		if i := strings.Index(content, "\n"); i >= 0 {
+			content = content[i+1:]
 		}
-		content = strings.Trim(content, "`")
+		if i := strings.LastIndex(content, "```"); i >= 0 {
+			content = content[:i]
+		}
+		content = strings.TrimSpace(content)
 	}
 
 	analysis := &model.AIAnalysis{}
@@ -351,7 +588,6 @@ func (d *deepseekProvider) parseAnalysis(content string) (*model.AIAnalysis, err
 		return nil, fmt.Errorf("JSON parse error: %w", err)
 	}
 
-	// Validate and normalize the label
 	if _, ok := model.ValidLabels[analysis.Label]; !ok {
 		if analysis.IsThreat {
 			analysis.Label = "generic_phishing"
@@ -362,7 +598,6 @@ func (d *deepseekProvider) parseAnalysis(content string) (*model.AIAnalysis, err
 		}
 	}
 
-	// Ensure category matches the label (correct AI mistakes)
 	if expectedCat, ok := model.ValidLabels[analysis.Label]; ok {
 		analysis.Category = expectedCat
 	}

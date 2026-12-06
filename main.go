@@ -41,6 +41,7 @@ func main() {
 
 	slog.Info("starting aegis",
 		"port", cfg.Port,
+		"ai_provider", cfg.AIProvider,
 		"model", cfg.AIModel,
 		"log_level", cfg.LogLevel,
 	)
@@ -51,7 +52,7 @@ func main() {
 	whoisSvc := fetcher.NewWhoisFetcher(cfg)
 	htmlParser := parser.NewParser()
 	preAnalyzer := analyzer.NewPreAnalyzer()
-	deepseekAI := ai.NewDeepSeek(cfg)
+	aiProvider := ai.New(cfg)
 
 	// Router setup
 	r := chi.NewRouter()
@@ -78,8 +79,8 @@ func main() {
 	})
 
 	// Handlers
-	checkHandler := handler.NewCheckHandler(fetcherSvc, whoisSvc, htmlParser, preAnalyzer, deepseekAI)
-	sweepHandler := handler.NewSweepHandler(cfg, fetcherSvc, reverseIP, whoisSvc, htmlParser, preAnalyzer, deepseekAI)
+	checkHandler := handler.NewCheckHandler(fetcherSvc, whoisSvc, htmlParser, preAnalyzer, aiProvider)
+	sweepHandler := handler.NewSweepHandler(cfg, fetcherSvc, reverseIP, whoisSvc, htmlParser, preAnalyzer, aiProvider)
 	healthHandler := handler.NewHealthHandler()
 
 	// Routes

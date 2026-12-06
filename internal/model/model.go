@@ -165,6 +165,7 @@ type AIAnalysis struct {
 	Category    string      `json:"category"`
 	Confidence  float64     `json:"confidence"`
 	RiskLevel   string      `json:"risk_level"` // critical, high, medium, low, safe
+	Provider    string      `json:"provider,omitempty"`
 	Reasons     []string    `json:"reasons"`
 	Indicators  []string    `json:"indicators,omitempty"`
 	DomainFlags DomainFlags `json:"domain_flags"`
