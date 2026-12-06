@@ -19,17 +19,18 @@ type SweepRequest struct {
 
 // CheckResponse is the result of a single-URL threat analysis.
 type CheckResponse struct {
-	URL          string              `json:"url"`
-	IsThreat     bool                `json:"is_threat"`
-	Label        string              `json:"label"`
-	Category     string              `json:"category"`
-	Confidence   float64             `json:"confidence"`
-	Analysis     *AIAnalysis         `json:"analysis"`
-	Features     *PageFeatures       `json:"features"`
-	SSLInfo      *SSLInfo            `json:"ssl_info,omitempty"`
-	FetchError   string              `json:"fetch_error,omitempty"`
-	PreAnalysis  *PreAnalysisResult  `json:"pre_analysis,omitempty"`
-	SiblingSites []SiblingInfo       `json:"sibling_sites,omitempty"`
+	URL          string             `json:"url"`
+	IsThreat     bool               `json:"is_threat"`
+	Label        string             `json:"label"`
+	Category     string             `json:"category"`
+	Confidence   float64            `json:"confidence"`
+	AIProvider   string             `json:"ai_provider,omitempty"`
+	Analysis     *AIAnalysis        `json:"analysis"`
+	Features     *PageFeatures      `json:"features"`
+	SSLInfo      *SSLInfo           `json:"ssl_info,omitempty"`
+	FetchError   string             `json:"fetch_error,omitempty"`
+	PreAnalysis  *PreAnalysisResult `json:"pre_analysis,omitempty"`
+	SiblingSites []SiblingInfo      `json:"sibling_sites,omitempty"`
 }
 
 // SweepResponse is the result of a sweep operation (original + sibling scans).
@@ -101,15 +102,15 @@ type PageFeatures struct {
 	URLHasDoubleSlash   bool `json:"url_has_double_slash_mid"`
 
 	// Domain randomness analysis
-	DomainEntropy         float64  `json:"domain_entropy"`
-	DomainCVRatio         float64  `json:"domain_cv_ratio"`
-	DomainDigitRatio      float64  `json:"domain_digit_ratio"`
-	DomainSuspicionScore  int      `json:"domain_suspicion_score"`
-	DomainHasRandomPattern bool    `json:"domain_has_random_pattern"`
-	DomainHasRepeatedChars bool    `json:"domain_has_repeated_chars"`
-	DomainLength          int      `json:"domain_length"`
-	DomainWordCount       int      `json:"domain_word_count"`
-	HeuristicFlags        []string `json:"heuristic_flags,omitempty"`
+	DomainEntropy          float64  `json:"domain_entropy"`
+	DomainCVRatio          float64  `json:"domain_cv_ratio"`
+	DomainDigitRatio       float64  `json:"domain_digit_ratio"`
+	DomainSuspicionScore   int      `json:"domain_suspicion_score"`
+	DomainHasRandomPattern bool     `json:"domain_has_random_pattern"`
+	DomainHasRepeatedChars bool     `json:"domain_has_repeated_chars"`
+	DomainLength           int      `json:"domain_length"`
+	DomainWordCount        int      `json:"domain_word_count"`
+	HeuristicFlags         []string `json:"heuristic_flags,omitempty"`
 
 	// External data (attached after parsing)
 	WhoisInfo *WhoisInfo `json:"whois_info,omitempty"`
@@ -228,9 +229,9 @@ type ReverseIPResult struct {
 
 // SiblingInfo is a lightweight reference to a co-hosted domain.
 type SiblingInfo struct {
-	Domain     string `json:"domain"`
-	URL        string `json:"url"`
-	IsThreat   *bool  `json:"is_threat,omitempty"` // nil = not yet scanned
+	Domain   string `json:"domain"`
+	URL      string `json:"url"`
+	IsThreat *bool  `json:"is_threat,omitempty"` // nil = not yet scanned
 }
 
 // SweepSummary holds aggregate statistics from a sweep operation.

@@ -174,17 +174,18 @@ func (h *SweepHandler) runFullSweep(task *sweepTask, url string, scanSiblings bo
 
 	task.Result = &model.SweepResponse{
 		Original: model.CheckResponse{
-			URL:         fetchResult.FinalURL,
-			IsThreat:    isThreat,
-			Label:       label,
-			Category:    category,
-			Confidence:  conf,
+			URL:        fetchResult.FinalURL,
+			IsThreat:   isThreat,
+			Label:      label,
+			Category:   category,
+			Confidence: conf,
 			Analysis: &model.AIAnalysis{
 				IsThreat:   isThreat,
 				Label:      label,
 				Category:   category,
 				Confidence: conf,
 				RiskLevel:  riskFromScore(preResult.TotalScore),
+				Provider:   "heuristic",
 				Reasons:    preResult.Flags,
 				Indicators: preResult.Flags,
 			},
@@ -340,6 +341,7 @@ func (h *SweepHandler) quickScanDomain(domain string) *model.CheckResponse {
 			Category:   category,
 			Confidence: confidence,
 			RiskLevel:  riskFromScore(preResult.TotalScore),
+			Provider:   "heuristic",
 			Reasons:    preResult.Flags,
 			Indicators: preResult.Flags,
 		},

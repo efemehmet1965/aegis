@@ -100,26 +100,13 @@ func (h *CheckHandler) Handle(w http.ResponseWriter, r *http.Request) {
 
 	analysis, aiErr := h.ai.Analyze(aiCtx, finalURL, pageFeatures)
 
-	// Phase 5b: Fallback to heuristic result when AI fails
+	// Phase 5b: Fallback to heuristic result when AI fails or returns nothing.
 	if aiErr != nil {
 		slog.Error("AI analysis failed, falling back to pre-analysis",
 			"url", normalizedURL, "error", aiErr)
-
-		label := "safe"
-		category := "safe"
-		if preResult.IsSuspicious {
-			label = "generic_phishing"
-			category = "phishing"
-		}
-		analysis = &model.AIAnalysis{
-			IsThreat:   preResult.IsSuspicious,
-			Label:      label,
-			Category:   category,
-			Confidence: float64(preResult.TotalScore) / 100.0,
-			RiskLevel:  riskFromScore(preResult.TotalScore),
-			Reasons:    preResult.Flags,
-			Indicators: preResult.Flags,
-		}
+	}
+	if aiErr != nil || analysis == nil {
+		analysis = heuristicAnalysis(preResult)
 	}
 
 	// Phase 5c: Pre-analyzer override for high-confidence heuristic results.
@@ -164,6 +151,7 @@ func (h *CheckHandler) Handle(w http.ResponseWriter, r *http.Request) {
 		Label:       analysis.Label,
 		Category:    analysis.Category,
 		Confidence:  analysis.Confidence,
+		AIProvider:  analysis.Provider,
 		Analysis:    analysis,
 		Features:    pageFeatures,
 		SSLInfo:     fetchResult.SSLInfo,
@@ -187,6 +175,25 @@ func (h *CheckHandler) Handle(w http.ResponseWriter, r *http.Request) {
 	)
 
 	writeJSON(w, http.StatusOK, response)
+}
+
+func heuristicAnalysis(pre *model.PreAnalysisResult) *model.AIAnalysis {
+	label := "safe"
+	category := "safe"
+	if pre.IsSuspicious {
+		label = "generic_phishing"
+		category = "phishing"
+	}
+	return &model.AIAnalysis{
+		IsThreat:   pre.IsSuspicious,
+		Label:      label,
+		Category:   category,
+		Confidence: float64(pre.TotalScore) / 100.0,
+		RiskLevel:  riskFromScore(pre.TotalScore),
+		Provider:   "heuristic",
+		Reasons:    pre.Flags,
+		Indicators: pre.Flags,
+	}
 }
 
 func riskFromScore(score int) string {
