@@ -1,6 +1,6 @@
 # Aegis — Phishing Detection API
 
-A high-performance URL threat classification API built with Go. Fetches page content, extracts forensic features, performs multi-layer heuristic scoring, and leverages LLM analysis (DeepSeek) for accurate threat labeling.
+A high-performance URL threat classification API built with Go. Fetches page content, extracts forensic features, performs multi-layer heuristic scoring, and uses an OpenAI-compatible LLM (DeepSeek, EVREN, OpenAI, Ollama, or a custom gateway) for threat labeling.
 
 ---
 
@@ -16,39 +16,64 @@ A high-performance URL threat classification API built with Go. Fetches page con
 - **Turkish phishing keyword detection**: Specialized detection for Turkish financial/government phishing campaigns
 - **Few-shot AI prompting**: LLM prompt includes real phishing examples for improved accuracy
 - **Pre-analysis override**: Heuristic engine can override AI decisions for high-confidence cases
-- **Extensible AI provider interface**: Add new LLM providers (Gemini, OpenAI) by implementing one interface
+- **Provider-agnostic AI**: Any OpenAI-compatible endpoint; presets for DeepSeek, OpenAI, EVREN, Ollama, OpenRouter, and custom gateways
+- **Optional fallback**: Primary/fallback chain with the answering provider reported in the response
 
 ---
 
 ---
 
-## LLM Provider Comparison
+## AI Providers
 
-Aegis uses an AI provider interface, making it straightforward to switch between LLM backends. The default implementation uses **DeepSeek**, selected for its optimal price-to-performance ratio for threat classification tasks.
+Aegis speaks the OpenAI chat-completions contract. Any OpenAI-compatible endpoint works; switch with environment variables, no code changes.
 
-### Why DeepSeek?
+| Provider | Preset | Base URL | Model default | Key |
+|----------|--------|----------|---------------|-----|
+| DeepSeek | `deepseek` | `https://api.deepseek.com/v1` | `deepseek-chat` | required |
+| OpenAI | `openai` | `https://api.openai.com/v1` | set `AI_MODEL` | required |
+| EVREN | `evren` | `https://evren-llmapi.ssyz.org.tr/v1` | `deepseek-v4.1-flash` | required |
+| Ollama | `ollama` | `http://localhost:11434/v1` | set `AI_MODEL` | optional |
+| OpenRouter | `openrouter` | `https://openrouter.ai/api/v1` | set `AI_MODEL` | required |
+| Custom | `custom` | `AI_BASE_URL` | `AI_MODEL` | optional |
 
-| Factor | DeepSeek | OpenAI (GPT-4o) | Google (Gemini) |
-|--------|----------|-----------------|-----------------|
-| **Cost per 1M input tokens** | $0.27 | $2.50 | $0.35 |
-| **Cost per 1M output tokens** | $1.10 | $10.00 | $1.05 |
-| **Avg response time** | ~2-5 sec | ~3-8 sec | ~2-5 sec |
-| **Classification accuracy** | 92-98% | 94-98% | 90-96% |
-| **API compatibility** | OpenAI-compatible | Native | Native |
-| **Rate limits (free tier)** | None (pay-go) | Tiered | 15 RPM (free) |
-| **Turkish language support** | Excellent | Very good | Good |
-| **JSON mode reliability** | High | High | Medium |
+```bash
+# DeepSeek (default)
+AI_PROVIDER=deepseek
+AI_API_KEY=sk-...
+AI_MODEL=deepseek-chat
 
-**Cost estimate** — 10,000 URL checks per month:
-- DeepSeek: ~$3-8/month
-- OpenAI GPT-4o: ~$30-80/month
-- Gemini 1.5 Flash: ~$2-5/month
+# EVREN
+AI_PROVIDER=evren
+AI_BASE_URL=https://evren-llmapi.ssyz.org.tr/v1
+AI_API_KEY=evren_llm_...
+AI_MODEL=deepseek-v4.1-flash
+```
 
-DeepSeek offers the best balance: OpenAI-compatible API (zero migration effort), excellent Turkish language understanding for detecting Turkish phishing campaigns, and pricing roughly 10x cheaper than GPT-4o for comparable quality.
+### EVREN — Türkiye's national AI platform
 
-### Switching Providers
+EVREN is the SSB national AI platform (`evren.ssyz.org.tr`, e-Devlet login). Its LLM gateway is OpenAI-compatible and runs on an in-country H200 cluster. For public-sector deployments this keeps inference and page-derived features in Türkiye.
 
-The `AIProvider` interface in `internal/ai/provider.go` requires only two methods:
+- Base URL: `https://evren-llmapi.ssyz.org.tr/v1`
+- Auth: `Authorization: Bearer evren_llm_...` (the gateway also accepts `X-API-Key`)
+- Models: `deepseek-v4.1-flash` (default), `glm-5.3`, `qwen3.8-flash-next`, `gemma-4-31b`, or `auto`
+- Budget: EVREN's reasoning models share `max_tokens` between thinking and the answer. The preset uses 4096; do not go below 2048. `AI_THINKING=off` (default) sends `thinking:false` for classification.
+- One-time terms gate: the gateway returns `403 terms_not_accepted` until the account accepts the current terms:
+
+```bash
+curl "https://evren-llmapi.ssyz.org.tr/v1/terms/status" -H "Authorization: Bearer $EVREN_API_KEY"
+curl "https://evren-llmapi.ssyz.org.tr/v1/terms/text"   -H "Authorization: Bearer $EVREN_API_KEY"
+curl -X POST "https://evren-llmapi.ssyz.org.tr/v1/terms/accept" \
+  -H "Authorization: Bearer $EVREN_API_KEY" -H "Content-Type: application/json" \
+  -d '{"version": <current_version>}'
+```
+
+`response_format` is only sent when `AI_JSON_MODE=on` and the model card supports it. The default `auto` omits it.
+
+### Switching providers
+
+No code changes. Set `AI_PROVIDER`, `AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL`. Legacy `DEEPSEEK_*` variables are still honored when the provider is `deepseek`.
+
+The `AIProvider` interface in `internal/ai/provider.go` has two methods:
 
 ```go
 type AIProvider interface {
@@ -57,24 +82,17 @@ type AIProvider interface {
 }
 ```
 
-**Using Gemini:**
-```go
-// internal/ai/gemini.go
-type geminiProvider struct { cfg *config.Config }
-func NewGemini(cfg *config.Config) AIProvider { ... }
+`internal/ai/openai.go` implements it for every OpenAI-compatible endpoint; `internal/ai/chain.go` adds the optional fallback. Native-only vendors (Gemini/Anthropic native protocols) need a separate adapter; the interface leaves room.
 
-// main.go
-geminiAI := ai.NewGemini(cfg)
+### Optional fallback
+
+```bash
+AI_FALLBACK_PROVIDER=deepseek
+AI_FALLBACK_API_KEY=sk-...
+AI_FALLBACK_MODEL=deepseek-chat
 ```
 
-**Using OpenAI:**
-```go
-// Change DEEPSEEK_BASE_URL to https://api.openai.com/v1
-// and DEEPSEEK_MODEL to gpt-4o
-// The DeepSeek provider already uses OpenAI-compatible API format
-```
-
-The system prompt and few-shot examples in `deepseek.go` are provider-agnostic and work across all major LLMs.
+If the primary fails (quota, 5xx, timeout), Aegis tries the fallback once and reports the provider that answered in `ai_provider`. Off by default.
 
 ---
 
@@ -131,12 +149,14 @@ Analyze a single URL for threats.
   "label": "banking_phishing",
   "category": "phishing",
   "confidence": 0.92,
+  "ai_provider": "evren",
   "analysis": {
     "is_threat": true,
     "label": "banking_phishing",
     "category": "phishing",
     "confidence": 0.92,
     "risk_level": "high",
+    "provider": "evren",
     "reasons": ["Domain only 2 days old", "Self-signed SSL certificate", "Free hosting subdomain"],
     "indicators": ["brand_new_domain", "self_signed_ssl", "free_hosting"],
     "domain_flags": {
@@ -207,16 +227,18 @@ Health check endpoint.
 
 ### Prerequisites
 
-- Go 1.21 or later
-- DeepSeek API key ([platform.deepseek.com](https://platform.deepseek.com))
+- Go 1.25 or later
+- An API key for the chosen provider: EVREN (`evren_llm_...`), DeepSeek, OpenAI, or OpenRouter. Ollama needs no key.
 
 ### Installation
 
 ```bash
-git clone https://github.com/user/aegis.git
+# Unzip the delivered archive, then:
 cd aegis
 cp .env.example .env
-# Edit .env and add your DEEPSEEK_API_KEY=sk-xxx
+# Edit .env: set AI_PROVIDER and AI_API_KEY
+# (AI_MODEL only when the preset has no default)
+# (legacy DEEPSEEK_* variables still work when AI_PROVIDER=deepseek)
 ```
 
 ### Run
@@ -250,9 +272,20 @@ curl -X POST http://localhost:8080/api/v1/sweep \
 |----------|---------|-------------|
 | `PORT` | `8080` | Server port |
 | `LOG_LEVEL` | `info` | debug, info, warn, error |
-| `DEEPSEEK_API_KEY` | — | DeepSeek API key (required) |
-| `DEEPSEEK_MODEL` | `deepseek-chat` | Model name |
-| `DEEPSEEK_BASE_URL` | `https://api.deepseek.com/v1` | API base URL |
+| `AI_PROVIDER` | `deepseek` | `deepseek`, `openai`, `evren`, `ollama`, `openrouter`, `custom` |
+| `AI_BASE_URL` | preset | Must include the version prefix, e.g. `https://host/v1` |
+| `AI_API_KEY` | — | Provider key; never logged |
+| `AI_MODEL` | preset | Model ID; required for `openai`, `ollama`, `openrouter`, `custom` |
+| `AI_TIMEOUT_SEC` | `60` | Whole-request timeout |
+| `AI_MAX_TOKENS` | preset (`4096` for EVREN) | Output budget |
+| `AI_JSON_MODE` | `auto` | `auto`, `on`, `off`; only send `response_format` when supported |
+| `AI_THINKING` | `off` | `auto`, `on`, `off`; EVREN only |
+| `AI_FALLBACK_PROVIDER` | — | Optional fallback preset |
+| `AI_FALLBACK_BASE_URL` | preset | Fallback base URL |
+| `AI_FALLBACK_API_KEY` | — | Fallback key |
+| `AI_FALLBACK_MODEL` | preset | Fallback model |
+| `AI_ALLOW_INSECURE_BASE_URL` | `false` | Allow non-loopback `http://` (local gateways only) |
+| `DEEPSEEK_API_KEY` / `DEEPSEEK_MODEL` / `DEEPSEEK_BASE_URL` | — | Legacy; honored only when `AI_PROVIDER=deepseek` |
 | `FETCH_TIMEOUT_SEC` | `15` | HTTP fetch timeout |
 | `MAX_BODY_SIZE_MB` | `5` | Max page body size |
 | `VIEWDNS_API_KEY` | — | ViewDNS API key (optional, for reverse IP) |
@@ -276,7 +309,8 @@ aegis/
     analyzer/heuristic.go       Multi-layer pre-AI heuristic scoring
     ai/
       provider.go               AI provider interface
-      deepseek.go               DeepSeek LLM integration
+      openai.go                 OpenAI-compatible provider (all presets)
+      chain.go                  Optional primary/fallback chain
     handler/
       check.go                  POST /api/v1/check
       sweep.go                  POST /api/v1/sweep
@@ -285,23 +319,27 @@ aegis/
 
 ## Extending
 
-### Adding a new AI provider
+### Adding a provider preset
 
-```go
-// Implement the AIProvider interface in internal/ai/
-type AIProvider interface {
-    Analyze(ctx context.Context, url string, features *model.PageFeatures) (*model.AIAnalysis, error)
-    Name() string
-}
+Add an entry to `config/presets.go` with a base URL, an optional model default, and capability flags (`RequiresKey`, `JSONMode`, `SupportsThinking`, `MaxTokens`). No handler changes are needed.
 
-// Register in main.go
-geminiAI := ai.NewGemini(cfg)
-checkHandler := handler.NewCheckHandler(f, whoisFetcher, p, preAnalyzer, geminiAI)
-```
+### Supporting a native (non-OpenAI) API
+
+Implement `AIProvider` in `internal/ai/` and return it from `ai.New` (or a named constructor) instead of `newFromConfig`. The prompt helpers in `openai.go` are provider-agnostic and can be reused.
 
 ### Adding a new threat label
 
-Add the label to `model.ValidLabels` and update the AI system prompt in `deepseek.go`.
+Add the label to `model.ValidLabels` and update the AI system prompt in `internal/ai/openai.go`.
+
+## Before production / before submission
+
+This is a detection prototype, not a hardened public service. Before exposing it to untrusted networks or submitting it for operational use:
+
+- Add authentication and rate limiting to `/api/v1/*`.
+- Add an SSRF guard to the fetcher: block loopback, private, link-local, and metadata ranges; re-validate every redirect.
+- Containerize the service and add CI (build, tests, `govulncheck`).
+- Benchmark the classifier and publish measured accuracy. This README intentionally makes no accuracy claim until that exists.
+- Document the KVKK/data flow: which provider receives page-derived features, where it runs, and how long it retains them.
 
 ## License
 
@@ -311,7 +349,7 @@ MIT — See [LICENSE](LICENSE) for details.
 
 # Aegis — Oltalama Tespit API'si (TR)
 
-Go ile yazilmis yuksek performansli URL tehdit siniflandirma API'si. Sayfa icerigini ceker, adli analiz ozellikleri cikarir, cok katmanli sezgisel skorlama yapar ve dogru tehdit etiketlemesi icin LLM (DeepSeek) analizi kullanir.
+Go ile yazilmis yuksek performansli URL tehdit siniflandirma API'si. Sayfa icerigini ceker, adli analiz ozellikleri cikarir, cok katmanli sezgisel skorlama yapar ve tehdit etiketlemesi icin OpenAI-uyumlu bir LLM (DeepSeek, EVREN, OpenAI, Ollama veya ozel gateway) kullanir.
 
 ## Ozellikler
 
@@ -325,54 +363,60 @@ Go ile yazilmis yuksek performansli URL tehdit siniflandirma API'si. Sayfa iceri
 - **Turkce oltalama anahtar kelime tespiti**: Turk finans/kurumsal oltalama kampanyalari icin ozel tespit
 - **Few-shot AI prompting**: LLM prompt'u dogrulugu artirmak icin gercek oltalama ornekleri icerir
 - **On-analiz override**: Yuksek guvenli durumlarda sezgisel motor AI kararini gecersiz kilabilir
-- **Genisletilebilir AI saglayici arayuzu**: Yeni LLM saglayicilari eklemek kolay
+- **Saglayicidan bagimsiz AI**: OpenAI-uyumlu her uç; DeepSeek, OpenAI, EVREN, Ollama, OpenRouter ve ozel gateway preset'leri
+- **Opsiyonel yedek**: Birincil/yedek zinciri; yanitta hangi saglayicinin cevapladigi gorunur
 
 ---
 
-## LLM Saglayici Karsilastirmasi (TR)
+## AI Saglayicilari (TR)
 
-Aegis, AI saglayici arabirimi sayesinde farkli LLM'ler arasinda kolayca gecis yapabilir. Varsayilan olarak **DeepSeek** kullanilir — tehdit siniflandirmasi icin en iyi fiyat/performans oranini sundugu icin secilmistir.
+Aegis, OpenAI sohbet tamamlama sozlesmesini konusur. OpenAI-uyumlu her uç, kod degisikligi olmadan yapilandirmayla calisir.
 
-### Neden DeepSeek?
+| Saglayici | Preset | Base URL | Varsayilan model | Anahtar |
+|---|---|---|---|---|
+| DeepSeek | `deepseek` | `https://api.deepseek.com/v1` | `deepseek-chat` | gerekli |
+| OpenAI | `openai` | `https://api.openai.com/v1` | `AI_MODEL` ile | gerekli |
+| EVREN | `evren` | `https://evren-llmapi.ssyz.org.tr/v1` | `deepseek-v4.1-flash` | gerekli |
+| Ollama | `ollama` | `http://localhost:11434/v1` | `AI_MODEL` ile | opsiyonel |
+| OpenRouter | `openrouter` | `https://openrouter.ai/api/v1` | `AI_MODEL` ile | gerekli |
+| Ozel | `custom` | `AI_BASE_URL` | `AI_MODEL` | opsiyonel |
 
-| Faktor | DeepSeek | OpenAI (GPT-4o) | Google (Gemini) |
-|--------|----------|-----------------|-----------------|
-| **1M giris token maliyeti** | $0.27 | $2.50 | $0.35 |
-| **1M cikis token maliyeti** | $1.10 | $10.00 | $1.05 |
-| **Ort. yanit suresi** | ~2-5 sn | ~3-8 sn | ~2-5 sn |
-| **Siniflandirma dogrulugu** | %92-98 | %94-98 | %90-96 |
-| **API uyumlulugu** | OpenAI-uyumlu | Native | Native |
-| **Turkce dil destegi** | Mukemmel | Cok iyi | Iyi |
-| **JSON modu guvenilirligi** | Yuksek | Yuksek | Orta |
+### EVREN — Turkiye'nin milli yapay zeka platformu
 
-**Maliyet tahmini** — Aylik 10.000 URL kontrolu:
-- DeepSeek: ~$3-8/ay
-- OpenAI GPT-4o: ~$30-80/ay
-- Gemini 1.5 Flash: ~$2-5/ay
+EVREN, SSB'nin milli yapay zeka platformudur (`evren.ssyz.org.tr`, e-Devlet girisi). LLM gateway'i OpenAI-uyumludur ve yurt icindeki H200 kumesinde calisir. Kamu kurumlari icin cikarim ve sayfa turevi ozellikler Turkiye'de kalir.
 
-DeepSeek en iyi dengeyi sunar: OpenAI-uyumlu API (sifir gecis maliyeti), Turkce oltalama kampanyalarini tespitte mukemmel dil destegi ve GPT-4o'ya kiyasla yaklasik 10 kat daha ucuz.
+- Base URL: `https://evren-llmapi.ssyz.org.tr/v1`
+- Kimlik: `Authorization: Bearer evren_llm_...` (gateway `X-API-Key` de kabul eder)
+- Modeller: `deepseek-v4.1-flash` (varsayilan), `glm-5.3`, `qwen3.8-flash-next`, `gemma-4-31b` veya `auto`
+- Butce: akil yuruten modellerde `max_tokens` dusunme ve yanit icin ortaktir. Preset 4096 kullanir; 2048'in altina inmeyin. `AI_THINKING=off` (varsayilan) siniflandirmada `thinking:false` gonderir.
+- Tek seferlik kullanim sartlari: ilk cagridan once kabul edilmelidir; aksi halde `403 terms_not_accepted` doner. Uc adim README'nin Ingilizce bolumundedir.
+- `response_format` yalnizca `AI_JSON_MODE=on` ve model karti destekliyorsa gonderilir. Varsayilan `auto` gondermez.
 
-### Saglayici Degistirme
+### Saglayici degistirme
 
-```go
-// OpenAI'a gecmek icin .env dosyasinda:
-DEEPSEEK_BASE_URL=https://api.openai.com/v1
-DEEPSEEK_MODEL=gpt-4o
-DEEPSEEK_API_KEY=sk-openai-key
+Kod degisikligi gerekmez: `AI_PROVIDER`, `AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL` ayarlanir. `AI_PROVIDER=deepseek` iken eski `DEEPSEEK_*` degiskenleri hala gecerlidir.
 
-// Gemini eklemek icin internal/ai/gemini.go olusturup
-// AIProvider interface'ini implemente edin.
+### Opsiyonel yedek
+
+```bash
+AI_FALLBACK_PROVIDER=deepseek
+AI_FALLBACK_API_KEY=sk-...
+AI_FALLBACK_MODEL=deepseek-chat
 ```
+
+Birincil saglayici hata verirse (kota, 5xx, timeout) Aegis yedegi bir kez dener ve yanitta `ai_provider` alaninda gercek saglayiciyi bildirir. Varsayilan olarak kapalidir.
 
 ---
 
 ## Hizli Baslangic
 
 ```bash
-git clone https://github.com/user/aegis.git
+# Teslim edilen arsivi acin, sonra:
 cd aegis
 cp .env.example .env
-# .env dosyasini duzenle: DEEPSEEK_API_KEY=sk-xxx
+# .env dosyasini duzenle: AI_PROVIDER ve AI_API_KEY
+# (preset modeli yoksa AI_MODEL)
+# (AI_PROVIDER=deepseek iken eski DEEPSEEK_* degiskenleri de calisir)
 go run main.go
 ```
 
