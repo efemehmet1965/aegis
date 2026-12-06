@@ -14,19 +14,19 @@ type Config struct {
 	LogLevel string
 
 	// AI provider (any OpenAI-compatible endpoint)
-	AIProvider          string
-	AIBaseURL           string
-	AIAPIKey            string
-	AIModel             string
-	AITimeout           time.Duration
-	AIMaxTokens         int
-	AIJSONMode          string
-	AIThinking          string
-	AIFallbackProvider  string
-	AIFallbackBaseURL   string
-	AIFallbackAPIKey    string
-	AIFallbackModel     string
-	AIAllowInsecure     bool
+	AIProvider         string
+	AIBaseURL          string
+	AIAPIKey           string
+	AIModel            string
+	AITimeout          time.Duration
+	AIMaxTokens        int
+	AIJSONMode         string
+	AIThinking         string
+	AIFallbackProvider string
+	AIFallbackBaseURL  string
+	AIFallbackAPIKey   string
+	AIFallbackModel    string
+	AIAllowInsecure    bool
 
 	// HTTP Fetcher
 	FetchTimeout time.Duration

@@ -77,13 +77,13 @@ func TestChainDoesNotFallbackOnContextError(t *testing.T) {
 
 func testConfig() *config.Config {
 	return &config.Config{
-		AIProvider:    "evren",
-		AIBaseURL:     "https://evren-llmapi.ssyz.org.tr/v1",
-		AIModel:       "deepseek-v4.1-flash",
-		AIJSONMode:    "auto",
-		AIThinking:    "off",
-		AITimeout:     time.Second,
-		AIMaxTokens:   4096,
+		AIProvider:      "evren",
+		AIBaseURL:       "https://evren-llmapi.ssyz.org.tr/v1",
+		AIModel:         "deepseek-v4.1-flash",
+		AIJSONMode:      "auto",
+		AIThinking:      "off",
+		AITimeout:       time.Second,
+		AIMaxTokens:     4096,
 		AIAllowInsecure: false,
 	}
 }
