@@ -86,6 +86,7 @@ GET /api/v1/health            -> HTTP 200 {"status":"ok","version":"1.0.0","upti
 GET health without auth       -> HTTP 200
 POST /api/v1/check no auth    -> HTTP 401
 POST /api/v1/check wrong key  -> HTTP 401
+POST /check loopback URL      -> 200, fetch_error "blocked destination 127.0.0.1", ai_provider "heuristic"
 ```
 
 Test coverage added:
