@@ -2,6 +2,8 @@
 
 A high-performance URL threat classification API built with Go. Fetches page content, extracts forensic features, performs multi-layer heuristic scoring, and uses an OpenAI-compatible LLM (DeepSeek, EVREN, OpenAI, Ollama, or a custom gateway) for threat labeling.
 
+**Repository:** https://github.com/efemehmet1965/aegis
+
 ---
 
 ## Features
