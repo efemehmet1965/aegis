@@ -13,6 +13,14 @@ type Config struct {
 	Port     string
 	LogLevel string
 
+	// Security
+	APIKey             string
+	RateLimitRPS       float64
+	RateLimitBurst     int
+	CORSAllowedOrigins []string
+	MaxRequestBytes    int64
+	SSRFProtection     bool
+
 	// AI provider (any OpenAI-compatible endpoint)
 	AIProvider         string
 	AIBaseURL          string
@@ -118,6 +126,13 @@ func Load() *Config {
 		Port:     getEnv("PORT", "8080"),
 		LogLevel: getEnv("LOG_LEVEL", "info"),
 
+		APIKey:             getEnv("API_KEY", ""),
+		RateLimitRPS:       getEnvFloat("RATE_LIMIT_RPS", 10),
+		RateLimitBurst:     getEnvInt("RATE_LIMIT_BURST", 20),
+		CORSAllowedOrigins: splitList(getEnv("CORS_ALLOWED_ORIGINS", "")),
+		MaxRequestBytes:    int64(getEnvInt("MAX_REQUEST_BYTES", 1<<20)),
+		SSRFProtection:     getEnvBool("SSRF_PROTECTION", true),
+
 		AIProvider:         provider,
 		AIBaseURL:          baseURL,
 		AIAPIKey:           apiKey,
@@ -167,4 +182,27 @@ func getEnvBool(key string, defaultVal bool) bool {
 		}
 	}
 	return defaultVal
+}
+
+func getEnvFloat(key string, defaultVal float64) float64 {
+	if v := os.Getenv(key); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil {
+			return f
+		}
+	}
+	return defaultVal
+}
+
+func splitList(s string) []string {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }

@@ -272,6 +272,12 @@ curl -X POST http://localhost:8080/api/v1/sweep \
 |----------|---------|-------------|
 | `PORT` | `8080` | Server port |
 | `LOG_LEVEL` | `info` | debug, info, warn, error |
+| `API_KEY` | — | Bearer / `X-API-Key`; empty disables auth (development only) |
+| `RATE_LIMIT_RPS` | `10` | Per-IP token refill rate |
+| `RATE_LIMIT_BURST` | `20` | Per-IP burst |
+| `CORS_ALLOWED_ORIGINS` | — | Comma-separated; empty disables CORS |
+| `MAX_REQUEST_BYTES` | `1048576` | Request body cap |
+| `SSRF_PROTECTION` | `true` | Block private/loopback/metadata and pin resolved IPs |
 | `AI_PROVIDER` | `deepseek` | `deepseek`, `openai`, `evren`, `ollama`, `openrouter`, `custom` |
 | `AI_BASE_URL` | preset | Must include the version prefix, e.g. `https://host/v1` |
 | `AI_API_KEY` | — | Provider key; never logged |
@@ -291,6 +297,22 @@ curl -X POST http://localhost:8080/api/v1/sweep \
 | `VIEWDNS_API_KEY` | — | ViewDNS API key (optional, for reverse IP) |
 | `MAX_SIBLING_SCANS` | `20` | Max domains to scan in sweep mode |
 | `SWEEP_CONCURRENCY` | `5` | Concurrent scans in sweep mode |
+
+## Security
+
+- **Authentication:** set `API_KEY`; requests must send `Authorization: Bearer <key>` or `X-API-Key`. Comparison is constant-time. `GET /api/v1/health` stays public.
+- **Rate limiting:** per-client-IP token bucket (`RATE_LIMIT_RPS`, `RATE_LIMIT_BURST`). It uses `RemoteAddr`, not `X-Forwarded-For`, so clients cannot choose their bucket.
+- **SSRF guard:** the fetcher resolves the host, rejects loopback, private, link-local, CGNAT, benchmarking, reserved, and multicast addresses, and pins the connection to the validated IP at dial time. Redirects are re-validated. Disable only with `SSRF_PROTECTION=false`.
+- **Request limits:** 1 MiB body cap, 1 MiB header cap, 10 s read-header timeout.
+- **Provider hygiene:** API keys are never logged; provider error bodies are truncated and sanitized; base URLs reject embedded credentials and non-HTTPS remote hosts.
+- **CORS:** disabled unless `CORS_ALLOWED_ORIGINS` is set.
+
+### Docker
+
+```bash
+docker build -t aegis .
+docker run --rm -p 8080:8080 --env-file .env aegis
+```
 
 ## Project Structure
 
@@ -335,11 +357,11 @@ Add the label to `model.ValidLabels` and update the AI system prompt in `interna
 
 This is a detection prototype, not a hardened public service. Before exposing it to untrusted networks or submitting it for operational use:
 
-- Add authentication and rate limiting to `/api/v1/*`.
-- Add an SSRF guard to the fetcher: block loopback, private, link-local, and metadata ranges; re-validate every redirect.
-- Containerize the service and add CI (build, tests, `govulncheck`).
+- Set `API_KEY` and run behind a TLS-terminating reverse proxy. Rate limiting sees the proxy IP, so enforce limits at the proxy as well.
+- Add CI (build, tests, `govulncheck`); a multi-stage Dockerfile is included.
 - Benchmark the classifier and publish measured accuracy. This README intentionally makes no accuracy claim until that exists.
 - Document the KVKK/data flow: which provider receives page-derived features, where it runs, and how long it retains them.
+- Complete the EVREN live check with the account key after accepting the terms.
 
 ## License
 

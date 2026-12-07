@@ -53,6 +53,8 @@ The change removes vendor lock-in, makes EVREN a first-class option (in-country 
 | Fallback | Optional primary/fallback chain; no fallback on cancellation; reports answering provider | `internal/ai/chain.go:19` |
 | API | Additive `provider` and `ai_provider` fields | `internal/model/model.go`; `internal/handler/check.go` |
 | Docs | Provider matrix, EVREN instructions, config table, no unverified accuracy claims | `README.md`, `.env.example` |
+| Security | API key auth, per-IP rate limit, body/header caps, CORS allowlist, SSRF guard with dial-time IP pinning, hardened headers | `internal/security/middleware.go`, `internal/fetcher/ssrf.go`, `main.go` |
+| Delivery | Multi-stage Dockerfile and `.dockerignore`; no secret images | `Dockerfile`, `.dockerignore` |
 
 ---
 
@@ -81,6 +83,9 @@ go vet ./...                  -> no output
 go test ./... -count=1        -> PASS (config, ai, handler, parser, pkg)
 go build ./...                -> success
 GET /api/v1/health            -> HTTP 200 {"status":"ok","version":"1.0.0","uptime":"2s"}
+GET health without auth       -> HTTP 200
+POST /api/v1/check no auth    -> HTTP 401
+POST /api/v1/check wrong key  -> HTTP 401
 ```
 
 Test coverage added:
@@ -94,12 +99,11 @@ Test coverage added:
 
 ## Residual risks and required work before the submission email
 
-1. **No authentication or rate limiting** on `/api/v1/*`.
-2. **No SSRF guard** in the fetcher: loopback, private, link-local, and metadata ranges are not blocked; redirects are not re-validated.
-3. **No container/CI** (`govulncheck`, build, test) for reproducible delivery.
-4. **No benchmark**; the classifier has no measured accuracy or false-positive rate.
-5. **EVREN live test pending:** needs an `evren_llm_...` key and one-time terms acceptance.
-6. **KVKK/data-flow note** must state which provider receives page-derived features and where it runs.
+1. **No CI pipeline**; the multi-stage Dockerfile is included, but build/test/`govulncheck` automation is not.
+2. **No benchmark**; the classifier has no measured accuracy or false-positive rate.
+3. **EVREN live test pending:** needs an `evren_llm_...` key and one-time terms acceptance.
+4. **KVKK/data-flow note** must state which provider receives page-derived features and where it runs.
+5. **Reverse proxy:** rate limiting keys on `RemoteAddr`; enforce limits at the proxy if it terminates client connections.
 
 ---
 

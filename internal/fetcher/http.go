@@ -35,20 +35,18 @@ type Fetcher struct {
 // verification and one with relaxed verification for phishing sites that
 // commonly use invalid or self-signed certificates.
 func NewFetcher(cfg *config.Config) *Fetcher {
-	normalTransport := &http.Transport{
-		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify: false,
-		},
-		MaxIdleConns:    10,
-		IdleConnTimeout: 30 * time.Second,
-	}
-
-	insecureTransport := &http.Transport{
-		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify: true,
-		},
-		MaxIdleConns:    10,
-		IdleConnTimeout: 30 * time.Second,
+	newTransport := func(insecure bool) *http.Transport {
+		t := &http.Transport{
+			TLSClientConfig: &tls.Config{
+				InsecureSkipVerify: insecure,
+			},
+			MaxIdleConns:    10,
+			IdleConnTimeout: 30 * time.Second,
+		}
+		if cfg.SSRFProtection {
+			t.DialContext = safeDialContext(cfg.FetchTimeout)
+		}
+		return t
 	}
 
 	createClient := func(transport *http.Transport) *http.Client {
@@ -59,6 +57,11 @@ func NewFetcher(cfg *config.Config) *Fetcher {
 				if len(via) >= 5 {
 					return fmt.Errorf("too many redirects (%d)", len(via))
 				}
+				if cfg.SSRFProtection {
+					if err := validateDestination(req.Context(), req.URL.String()); err != nil {
+						return err
+					}
+				}
 				return nil
 			},
 		}
@@ -66,8 +69,8 @@ func NewFetcher(cfg *config.Config) *Fetcher {
 
 	return &Fetcher{
 		cfg:            cfg,
-		httpClient:     createClient(normalTransport),
-		insecureClient: createClient(insecureTransport),
+		httpClient:     createClient(newTransport(false)),
+		insecureClient: createClient(newTransport(true)),
 	}
 }
 
@@ -79,6 +82,12 @@ func NewFetcher(cfg *config.Config) *Fetcher {
 // Returns a partial FetchResult even when all strategies fail, with SSLInfo
 // populated from connection error details where possible.
 func (f *Fetcher) Fetch(ctx context.Context, rawURL string) (*FetchResult, error) {
+	if f.cfg.SSRFProtection {
+		if err := validateDestination(ctx, rawURL); err != nil {
+			return &FetchResult{FinalURL: rawURL, FetchError: err.Error()}, err
+		}
+	}
+
 	var lastErr error
 
 	// Strategy 1: Standard HTTPS

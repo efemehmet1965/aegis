@@ -16,6 +16,7 @@ import (
 	"aegis-phishing/internal/fetcher"
 	"aegis-phishing/internal/handler"
 	"aegis-phishing/internal/parser"
+	"aegis-phishing/internal/security"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -53,30 +54,25 @@ func main() {
 	htmlParser := parser.NewParser()
 	preAnalyzer := analyzer.NewPreAnalyzer()
 	aiProvider := ai.New(cfg)
+	if cfg.APIKey == "" {
+		slog.Warn("API_KEY is empty; /api/v1 endpoints are unauthenticated")
+	}
+	if !cfg.SSRFProtection {
+		slog.Warn("SSRF protection is disabled; the fetcher can reach private networks")
+	}
 
 	// Router setup
 	r := chi.NewRouter()
 
 	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.Timeout(120 * time.Second))
-
-	// CORS
-	r.Use(func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Access-Control-Allow-Origin", "*")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-
-			if r.Method == http.MethodOptions {
-				w.WriteHeader(http.StatusNoContent)
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
-	})
+	r.Use(security.Auth(cfg.APIKey))
+	r.Use(security.RateLimit(cfg.RateLimitRPS, cfg.RateLimitBurst))
+	r.Use(security.BodyLimit(cfg.MaxRequestBytes))
+	r.Use(security.CORS(cfg.CORSAllowedOrigins))
+	r.Use(security.Headers)
 
 	// Handlers
 	checkHandler := handler.NewCheckHandler(fetcherSvc, whoisSvc, htmlParser, preAnalyzer, aiProvider)
@@ -93,11 +89,13 @@ func main() {
 
 	// HTTP server
 	srv := &http.Server{
-		Addr:         ":" + cfg.Port,
-		Handler:      r,
-		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 90 * time.Second,
-		IdleTimeout:  60 * time.Second,
+		Addr:              ":" + cfg.Port,
+		Handler:           r,
+		ReadTimeout:       15 * time.Second,
+		ReadHeaderTimeout: 10 * time.Second,
+		WriteTimeout:      90 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	// Graceful shutdown
