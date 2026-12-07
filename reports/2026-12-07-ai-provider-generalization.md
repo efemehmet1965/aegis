@@ -13,7 +13,7 @@ Aegis was hard-wired to DeepSeek despite exposing an `AIProvider` interface. The
 
 The change removes vendor lock-in, makes EVREN a first-class option (in-country inference), closes several reliability and logging gaps, and adds tests for configuration, HTTP behavior, retry, redaction, and fallback. No real provider was called during testing.
 
-**Delivery note:** work is committed locally and intended for email/local archive. No remote push was performed; a local pre-push hook blocks accidental pushes.
+**Delivery note:** source code and this report are provided as an archive; no external repository is used.
 
 ---
 
